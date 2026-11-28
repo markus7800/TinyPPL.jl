@@ -10,7 +10,8 @@ mutable struct StrictTraceScorer <: UniversalSampler
     W::Float64
     X::AbstractUniversalTrace
     visited::Set{Any}
-    StrictTraceScorer(X::AbstractUniversalTrace) = new(0., X, Set{Any}())
+    producer::String # what produced X (for error messages), e.g. "involution" or "proposal"
+    StrictTraceScorer(X::AbstractUniversalTrace, producer::String="involution") = new(0., X, Set{Any}(), producer)
 end
 
 function sample(sampler::StrictTraceScorer, addr::Address, dist::Distribution, obs::Union{Nothing,RVValue})::RVValue
@@ -19,7 +20,7 @@ function sample(sampler::StrictTraceScorer, addr::Address, dist::Distribution, o
         return obs
     end
     if !haskey(sampler.X, addr)
-        error("Address $addr is missing in trace produced by involution. The involution has to provide values for all addresses that the (auxiliary) model visits.")
+        error("Address $addr is missing in trace produced by $(sampler.producer). The $(sampler.producer) has to provide values for all addresses that the (auxiliary) model visits.")
     end
     push!(sampler.visited, addr)
     value = sampler.X[addr]
@@ -27,12 +28,13 @@ function sample(sampler::StrictTraceScorer, addr::Address, dist::Distribution, o
     return value
 end
 
-function strict_score_trace(model::UniversalModel, args::Tuple, observations::AbstractObservations, X::AbstractUniversalTrace)
-    sampler = StrictTraceScorer(X)
+function strict_score_trace(model::UniversalModel, args::Tuple, observations::AbstractObservations, X::AbstractUniversalTrace;
+    producer::String="involution")
+    sampler = StrictTraceScorer(X, producer)
     retval = model(args, sampler, observations)
     if length(sampler.visited) != length(X)
         superfluous = setdiff(keys(X), sampler.visited)
-        error("Trace produced by involution contains addresses that are not visited by the (auxiliary) model: $superfluous")
+        error("Trace produced by $producer contains addresses that are not visited by the (auxiliary) model: $superfluous")
     end
     return sampler.W, retval
 end

@@ -451,4 +451,112 @@ end
     end
 end
 
+
+# ------------------------------------------- importance sampling / MH with proposal programs
+
+@ppl static function nn_is_proposal()
+    μ ~ Normal(1., 1.)
+end
+@ppl static function nn_rw_proposal(tr::AddressedStaticTrace)
+    μ ~ Normal(tr[:μ], 0.5)
+end
+# independent proposal: ignores current trace
+@ppl static function nn_prior_proposal(tr::AddressedStaticTrace)
+    μ ~ Normal(0., R.NN_PRIOR_SD)
+end
+@ppl static function nn_missing_proposal(tr::AddressedStaticTrace)
+    ν ~ Normal(0., 1.)
+end
+@ppl static function nn_superfluous_proposal(tr::AddressedStaticTrace)
+    μ ~ Normal(tr[:μ], 0.5)
+    ν ~ Normal(0., 1.)
+end
+@ppl static function lr_rw_proposal(tr::AddressedStaticTrace)
+    slope ~ Normal(tr[:slope], 0.2)
+    intercept ~ Normal(tr[:intercept], 0.5)
+end
+@ppl static function lr_is_proposal()
+    slope ~ Normal(R.LR_POST_MEAN[1], 2 * R.LR_POST_SD[1])
+    intercept ~ Normal(R.LR_POST_MEAN[2], 2 * R.LR_POST_SD[2])
+end
+
+@testset "importance_sampling" begin
+    @testset "model as proposal is likelihood weighting: $name" for (name, model, args, obs) in [
+        ("normal_normal", normal_normal, (), nn_obs), ("discrete_network", discrete_network, (), dn_obs),
+        ("mixed", mixed, (), mx_obs), ("linear_regression", linear_regression, lr_args, lr_obs)]
+        Random.seed!(0)
+        traces_lw, logw_lw, log_Z_lw = likelihood_weighting(model, args, obs, 1_000)
+        Random.seed!(0)
+        traces_is, logw_is, log_Z_is = importance_sampling(model, args, obs, model, args, 1_000)
+        @test traces_is.addresses_to_ix == traces_lw.addresses_to_ix
+        @test traces_is.data == traces_lw.data
+        @test retvals(traces_is) == retvals(traces_lw)
+        @test logw_is ≈ logw_lw
+        @test log_Z_is ≈ log_Z_lw
+    end
+    @testset "proposal program normal_normal" begin
+        Random.seed!(0)
+        traces, logw, log_Z = importance_sampling(normal_normal, (), nn_obs, nn_is_proposal, (), 50_000)
+        @test sum(exp, logw) ≈ 1
+        @test wmean(traces[:μ], logw) ≈ R.NN_POST_MEAN atol = 0.02
+        @test wstd(traces[:μ], logw) ≈ R.NN_POST_SD atol = 0.02
+        @test log_Z ≈ R.NN_LOG_EVIDENCE atol = 0.01
+    end
+    @testset "proposal program linear_regression" begin
+        Random.seed!(0)
+        traces, logw, log_Z = importance_sampling(linear_regression, lr_args, lr_obs, lr_is_proposal, (), 50_000)
+        @test [wmean(traces[:slope], logw), wmean(traces[:intercept], logw)] ≈ R.LR_POST_MEAN atol = 0.05
+        @test log_Z ≈ R.LR_LOG_EVIDENCE atol = 0.02
+    end
+    @testset "guide with parameters as proposal" begin
+        q = E.make_guide(normal_normal_guide, (), E.get_address_to_ix(normal_normal, (), nn_obs))
+        q = E.update_params(q, [1., log(0.8)])
+        Random.seed!(0)
+        traces, logw, log_Z = importance_sampling(normal_normal, (), nn_obs, q, 50_000)
+        @test wmean(traces[:μ], logw) ≈ R.NN_POST_MEAN atol = 0.02
+        @test log_Z ≈ R.NN_LOG_EVIDENCE atol = 0.01
+    end
+    @testset "proposal with missing or superfluous addresses" begin
+        tr = AddressedStaticTrace([0.], E.Addr2Ix(:μ => 1))
+        @test_throws ErrorException importance_sampling(normal_normal, (), nn_obs, nn_missing_proposal, (tr,), 10)
+        @test_throws ErrorException importance_sampling(normal_normal, (), nn_obs, nn_superfluous_proposal, (tr,), 10)
+    end
+end
+
+@testset "AddressedStaticTrace" begin
+    X = [0.5, 2.]
+    tr = AddressedStaticTrace(X, E.Addr2Ix(:a => 2, :b => 1))
+    @test tr[:a] == 2. && tr[:b] == 0.5
+    @test haskey(tr, :a) && !haskey(tr, :c)
+    @test Set(keys(tr)) == Set([:a, :b]) && length(tr) == 2
+    X[2] = 3.
+    @test tr[:a] == 3. # no copy
+end
+
+@testset "metropolis_hastings" begin
+    @testset "random walk proposal normal_normal" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(normal_normal, (), nn_obs, nn_rw_proposal, (), 50_000)
+        @test traces isa StaticTraces && retvals(traces) == traces[:μ]
+        @test mean(burn(traces[:μ])) ≈ R.NN_POST_MEAN atol = 0.05
+        @test std(burn(traces[:μ])) ≈ R.NN_POST_SD atol = 0.05
+    end
+    @testset "independent prior proposal normal_normal" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(normal_normal, (), nn_obs, nn_prior_proposal, (), 50_000)
+        @test mean(burn(traces[:μ])) ≈ R.NN_POST_MEAN atol = 0.05
+        @test std(burn(traces[:μ])) ≈ R.NN_POST_SD atol = 0.05
+    end
+    @testset "random walk proposal linear_regression" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(linear_regression, lr_args, lr_obs, lr_rw_proposal, (), 50_000)
+        @test lr_means(subset(traces, 5_001:50_000)) ≈ R.LR_POST_MEAN atol = 0.1
+    end
+    @testset "proposal with missing or superfluous addresses" begin
+        Random.seed!(0)
+        @test_throws ErrorException metropolis_hastings(normal_normal, (), nn_obs, nn_missing_proposal, (), 10)
+        @test_throws ErrorException metropolis_hastings(normal_normal, (), nn_obs, nn_superfluous_proposal, (), 10)
+    end
+end
+
 end # module StaticEvaluationTests

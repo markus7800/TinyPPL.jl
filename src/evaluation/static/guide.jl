@@ -70,8 +70,10 @@ mutable struct StaticGuideSampler{T,V} <: StaticSampler
     end
 end
 
+# A guide / proposal program may condition on observed values (e.g. if the model itself is used as proposal),
+# observed values do not contribute to log Q.
 function sample(sampler::StaticGuideSampler, addr::Address, dist::Distribution, obs::RVValue)::RVValue
-    error("A guide program should not have observed values")
+    return obs
 end
 
 function sample(sampler::StaticGuideSampler, addr::Address, dist::Distribution, obs::Nothing)::RVValue
@@ -98,16 +100,18 @@ struct StaticGuide <: VariationalDistribution
     sampler::StaticGuideSampler
     model::StaticModel
     args::Tuple
-    observations::Observations
+    observations::AbstractObservations
 end
 Base.show(io::IO, guide::StaticGuide) = print(io, "Guide($(guide.model.f))")
 
 # guide can be used for unconstrained and constrained logjoint
-function make_guide(model::StaticModel, args::Tuple, addresses_to_ix::Addr2Ix)
-    params_to_ix = get_params_to_ix(model, args, Observations())
-    N = sum(length(ix) for (_, ix) in params_to_ix)
+# `observations` are passed to the guide program, which may be useful if the guide is used as proposal
+# (e.g. the model itself as proposal, then observed values are not sampled).
+function make_guide(model::StaticModel, args::Tuple, addresses_to_ix::Addr2Ix, observations::AbstractObservations=Observations())
+    params_to_ix = get_params_to_ix(model, args, observations)
+    N = sum((length(ix) for (_, ix) in params_to_ix), init=0)
     sampler = StaticGuideSampler(params_to_ix, addresses_to_ix, zeros(N))
-    return StaticGuide(sampler, model, args, Observations())
+    return StaticGuide(sampler, model, args, observations)
 end
 export make_guide
 
@@ -163,7 +167,7 @@ mutable struct StaticGuideScorer{T,V} <: StaticSampler
 end
 
 function sample(sampler::StaticGuideScorer, addr::Address, dist::Distribution, obs::RVValue)::RVValue
-    error("A guide program should not have observed values")
+    return obs # observed values do not contribute to log Q
 end
 
 function sample(sampler::StaticGuideScorer, addr::Address, dist::Distribution, obs::Nothing)::RVValue

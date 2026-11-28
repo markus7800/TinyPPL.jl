@@ -26,6 +26,11 @@ function sample(sampler::AddressCollector, addr::Address, dist::Distribution, ob
     return value
 end
 
+# parameters are initialised to 0 (unconstrained), such that addresses of guide / proposal programs can be collected
+function param(sampler::AddressCollector, addr::Address; size::Int=1, constraint::ParamConstraint=Unconstrained())
+    return size == 1 ? constrain_param(constraint, 0.) : constrain_param(constraint, zeros(size))
+end
+
 function get_addresses(model::StaticModel, args::Tuple, observations::AbstractObservations)::Addresses
     sampler = AddressCollector()
     model(args, sampler, observations)
@@ -57,6 +62,23 @@ const StaticTrace = Vector{Real}
 StaticTrace(n::Int) = Vector{Real}(undef, n)
 
 export AbstractStaticTrace, StaticTrace
+
+"""
+Wraps a static trace `X` and `addresses_to_ix`, such that values can be read by address, tr[addr] = X[addresses_to_ix[addr]].
+Does not copy `X`.
+E.g. passed to proposal programs (see MH.jl), which then read the current trace the same way as for universal models.
+"""
+struct AddressedStaticTrace{T<:AbstractStaticTrace}
+    X::T
+    addresses_to_ix::Addr2Ix
+end
+Base.getindex(tr::AddressedStaticTrace, addr::Address) = tr.X[tr.addresses_to_ix[addr]]
+Base.haskey(tr::AddressedStaticTrace, addr::Address) = haskey(tr.addresses_to_ix, addr)
+Base.keys(tr::AddressedStaticTrace) = keys(tr.addresses_to_ix)
+Base.length(tr::AddressedStaticTrace) = length(tr.addresses_to_ix)
+Base.show(io::IO, tr::AddressedStaticTrace) = print(io, "AddressedStaticTrace(", Dict(addr => tr[addr] for addr in keys(tr)), ")")
+
+export AddressedStaticTrace
 
 """
 Wrapper for the result of sample based inference algorithms, like MH or IS.

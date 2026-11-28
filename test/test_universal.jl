@@ -463,4 +463,121 @@ end
     end
 end
 
+
+# ------------------------------------------- importance sampling / MH with proposal programs
+
+@ppl function nn_is_proposal()
+    μ ~ Normal(1., 1.)
+end
+@ppl function nn_guide()
+    m = param("m")
+    s = param("s", constraint=Positive())
+    μ ~ Normal(m, s)
+end
+@ppl function nn_rw_proposal(tr::UniversalTrace)
+    μ ~ Normal(tr[:μ], 0.5)
+end
+# independent proposal: ignores current trace
+@ppl function nn_prior_proposal(tr::UniversalTrace)
+    μ ~ Normal(0., R.NN_PRIOR_SD)
+end
+@ppl function nn_missing_proposal(tr::UniversalTrace)
+    ν ~ Normal(0., 1.)
+end
+@ppl function nn_superfluous_proposal(tr::UniversalTrace)
+    μ ~ Normal(tr[:μ], 0.5)
+    ν ~ Normal(0., 1.)
+end
+@ppl function lr_rw_proposal(tr::UniversalTrace)
+    slope ~ Normal(tr[:slope], 0.2)
+    intercept ~ Normal(tr[:intercept], 0.5)
+end
+# mirrors the control flow of `branching`: proposes the branch address that matches the proposed b
+@ppl function br_proposal(tr::UniversalTrace)
+    b ~ Normal(tr[:b], 1.)
+    if b > 0
+        {:c} ~ haskey(tr, :c) ? Normal(tr[:c], 0.5) : Normal(1., 1.)
+    else
+        {:d} ~ haskey(tr, :d) ? Normal(tr[:d], 0.5) : Normal(-1., 1.)
+    end
+end
+
+@testset "importance_sampling" begin
+    @testset "model as proposal is likelihood weighting: $name" for (name, model, args, obs) in [
+        ("normal_normal", normal_normal, (), nn_obs), ("discrete_network", discrete_network, (), dn_obs),
+        ("mixed", mixed, (), mx_obs), ("branching", branching, (), br_obs), ("geometric", geometric, (), geo_obs)]
+        Random.seed!(0)
+        traces_lw, logw_lw, log_Z_lw = likelihood_weighting(model, args, obs, 1_000)
+        Random.seed!(0)
+        traces_is, logw_is, log_Z_is = importance_sampling(model, args, obs, model, args, 1_000)
+        @test traces_is.data == traces_lw.data
+        @test retvals(traces_is) == retvals(traces_lw)
+        @test logw_is ≈ logw_lw
+        @test log_Z_is ≈ log_Z_lw
+    end
+    @testset "proposal program normal_normal" begin
+        Random.seed!(0)
+        traces, logw, log_Z = importance_sampling(normal_normal, (), nn_obs, nn_is_proposal, (), 50_000)
+        @test sum(exp, logw) ≈ 1
+        @test wmean(traces[:μ], logw) ≈ R.NN_POST_MEAN atol = 0.02
+        @test wstd(traces[:μ], logw) ≈ R.NN_POST_SD atol = 0.02
+        @test log_Z ≈ R.NN_LOG_EVIDENCE atol = 0.01
+    end
+    @testset "guide with parameters as proposal" begin
+        q = E.update_params(E.make_guide(nn_guide, ()), Dict{Address,Vector{Float64}}("m" => [1.], "s" => [log(0.8)]))
+        Random.seed!(0)
+        traces, logw, log_Z = importance_sampling(normal_normal, (), nn_obs, q, 50_000)
+        @test wmean(traces[:μ], logw) ≈ R.NN_POST_MEAN atol = 0.02
+        @test log_Z ≈ R.NN_LOG_EVIDENCE atol = 0.01
+    end
+    @testset "proposal with missing or superfluous addresses" begin
+        @test_throws ErrorException importance_sampling(normal_normal, (), nn_obs, nn_missing_proposal, (UniversalTrace(),), 10)
+        @test_throws ErrorException importance_sampling(normal_normal, (), nn_obs, nn_superfluous_proposal, (UniversalTrace(:μ => 0.),), 10)
+    end
+end
+
+@testset "metropolis_hastings" begin
+    @testset "random walk proposal normal_normal" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(normal_normal, (), nn_obs, nn_rw_proposal, (), 50_000)
+        @test traces isa UniversalTraces && retvals(traces) == traces[:μ]
+        @test mean(burn(traces[:μ])) ≈ R.NN_POST_MEAN atol = 0.05
+        @test std(burn(traces[:μ])) ≈ R.NN_POST_SD atol = 0.05
+    end
+    @testset "independent prior proposal normal_normal" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(normal_normal, (), nn_obs, nn_prior_proposal, (), 50_000)
+        @test mean(burn(traces[:μ])) ≈ R.NN_POST_MEAN atol = 0.05
+        @test std(burn(traces[:μ])) ≈ R.NN_POST_SD atol = 0.05
+    end
+    @testset "random walk proposal linear_regression" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(linear_regression, (R.LR_XS,), lr_obs, lr_rw_proposal, (), 50_000)
+        @test [mean(burn(traces[:slope])), mean(burn(traces[:intercept]))] ≈ R.LR_POST_MEAN atol = 0.1
+    end
+    @testset "trans-dimensional proposal branching" begin
+        Random.seed!(0)
+        traces = metropolis_hastings(branching, (), br_obs, br_proposal, (), 50_000)
+        @test all(haskey(X, X[:b] > 0 ? :c : :d) && !haskey(X, X[:b] > 0 ? :d : :c) for X in traces.data)
+        @test mean(burn(retvals(traces))) ≈ R.BR_POST_POSITIVE atol = 0.03
+    end
+    @testset "proposal with missing or superfluous addresses" begin
+        Random.seed!(0)
+        @test_throws ErrorException metropolis_hastings(normal_normal, (), nn_obs, nn_missing_proposal, (), 10)
+        @test_throws ErrorException metropolis_hastings(normal_normal, (), nn_obs, nn_superfluous_proposal, (), 10)
+    end
+    @testset "strict scoring of backward proposal" begin
+        # the proposal has to visit exactly the addresses of the scored trace
+        q = E.make_guide(nn_superfluous_proposal, (UniversalTrace(:μ => 0.),))
+        @test_throws ErrorException E.strict_logpdf(q, UniversalTrace(:μ => 0.1)) # visits ν
+        q = E.make_guide(nn_rw_proposal, (UniversalTrace(:μ => 0.),))
+        X = UniversalTrace(:μ => 0.1)
+        @test E.strict_logpdf(q, X) ≈ logpdf(Normal(0., 0.5), 0.1)
+        @test X == UniversalTrace(:μ => 0.1) # not modified
+        @test_throws ErrorException E.strict_logpdf(q, UniversalTrace(:μ => 0.1, :ν => 0.)) # ν not visited
+        q = E.make_guide(nn_guide, ())
+        @test E.strict_logpdf(q, X) ≈ logpdf(Normal(0., 1.), 0.1) # parameters are shared with q
+    end
+end
+
 end # module UniversalEvaluationTests

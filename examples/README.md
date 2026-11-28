@@ -29,6 +29,7 @@ Models may instantiate an unbounded number of random variables; inference runs t
 | [vi.jl](universal/vi.jl) | Variational inference with a mean-field Q over addresses: linear regression, and a model with a random number of variables | ADVI, guide, BBVI |
 | [imcmc.jl](universal/imcmc.jl) | Single-site MH and HMC written as involutive MCMC with auxiliary programs and trace transformations, checked against the exact moments | iMCMC |
 | [trace_transform.jl](universal/trace_transform.jl) | Trace transformations with automatic Jacobians: Box-Muller, a transformation with auxiliary variables used as importance sampling proposal, stick-breaking Dirichlet | importance sampling |
+| [proposal_programs.jl](universal/proposal_programs.jl) | Probabilistic programs as proposals for a model whose addresses depend on a branch: the model as proposal reproduces likelihood weighting, a data-informed proposal, trans-dimensional MH, checked against the exact posterior | importance sampling, MH |
 | [lda.jl](universal/lda.jl) | Latent Dirichlet allocation with Dirichlet distributions as normalised Gammas, label switching between chains | LMH |
 
 ### Evaluation-based, static models ([static/](static/))
@@ -39,6 +40,7 @@ Models may instantiate an unbounded number of random variables; inference runs t
 | [models.jl](static/models.jl) | Introduction to static models: address indexing, trace matrix, storing a subset of addresses, checked against the exact posterior and evidence of a Gaussian random walk | likelihood weighting |
 | [linear_regression.jl](static/linear_regression.jl) | Bayesian linear regression, every sampling algorithm checked against the exact posterior and evidence | likelihood weighting, LMH, RWMH, HMC, SMC, particle IMH |
 | [vi.jl](static/vi.jl) | Variational inference on linear regression: mean-field vs. full-rank, ELBO gradient estimators, custom guide | ADVI, BBVI |
+| [proposal_programs.jl](static/proposal_programs.jl) | Probabilistic programs as proposals on linear regression: the model as proposal reproduces likelihood weighting, a hand-written proposal, an ADVI guide as proposal, random walk / ridge / independent MH, checked against the exact posterior and evidence | importance sampling, MH |
 | [hmm.jl](static/hmm.jl) | Hidden Markov model (guessing the weather from activities), checked against the exact posterior | likelihood weighting, SMC |
 | [lgss.jl](static/lgss.jl) | Linear Gaussian state space model with a custom SMC proposal, checked against the exact posterior and evidence | SMC, particle Gibbs |
 | [constrained_support.jl](static/constrained_support.jl) | Variables whose support depends on other variables, unconstrained vs. constrained HMC, checked against the exact distribution | HMC, ADVI, BBVI |
